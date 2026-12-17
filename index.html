@@ -31,9 +31,10 @@ button { font: inherit; color: inherit; cursor: pointer; }
 form { display: flex; align-items: flex-end; gap: 16px; border-bottom: 3px solid var(--plum); }
 #q {
   flex: 1; min-width: 0; border: 0; padding: 0 0 4px; background: none; color: var(--plum);
-  font: 400 clamp(44px, 11vw, 104px)/1.25 var(--word); outline: none; caret-color: var(--tongue);
+  font: 400 1em/1.25 var(--word);
+  /* --n is the number of letters: long words shrink to fit */
+  font-size: max(24px, min(11vw, 130vw / var(--n, 8), 1400px / var(--n, 8), 104px)); outline: none; caret-color: var(--tongue);
 }
-#q.long { font-size: clamp(24px, 5vw, 42px); }
 #q::placeholder { color: var(--line); }
 form:focus-within { border-color: var(--tongue); }
 form button {
@@ -60,11 +61,22 @@ input[type=radio] { accent-color: var(--tongue); width: 17px; height: 17px; marg
 .say:focus-visible { z-index: 1; }
 .say:disabled { cursor: default; background: none; color: var(--plum-soft); box-shadow: inset 0 0 0 2px var(--line); }
 .say .accent { font-weight: 600; }
-.say .ipa { font: 400 clamp(22px, 4vw, 32px)/1.35 var(--word); min-height: 1.35em; overflow-wrap: anywhere; }
+.say .ipa {
+  display: flex; flex-wrap: wrap; align-items: flex-end; margin-top: 4px;
+  font: 400 clamp(24px, 4vw, 32px)/1.3 var(--word);
+}
+/* A dot over each syllable: the bigger the dot, the stronger the stress. */
+.syl { display: flex; flex-direction: column; align-items: center; white-space: pre; }
+.syl::before {
+  content: ""; width: 5px; height: 5px; margin-bottom: 7px; border-radius: 50%; background: currentColor;
+}
+.syl.weak::before { width: 9px; height: 9px; margin-bottom: 5px; }
+.syl.main::before { width: 17px; height: 17px; margin-bottom: 1px; }
+.syl.main { font-weight: 700; }
 .say canvas { width: 100%; height: 72px; margin: 10px 0; display: block; }
-.say .ipa:empty { display: none; }
 .say.voice canvas { visibility: hidden; height: 12px; }
-.say .src { font-size: 14px; margin-top: auto; }
+.say .src { font-size: 14px; }
+.say canvas { margin-top: auto; }
 
 #credit { font-size: 14px; color: var(--plum-soft); }
 #credit a { color: inherit; overflow-wrap: anywhere; }
@@ -135,16 +147,20 @@ function accentsIn(text) {
 }
 const UNUSUAL = /obsolete|archaic|dated|Early Modern|Middle English|nonstandard|dialect/i;
 
-// Labels that apply to a node: those before it in its own list item and the parent items.
+// Labels that apply to a node, from its own list item and the parent items.
+// Accent names may stand before or after the symbols; a remark such as
+// "nonstandard" only describes what follows it.
 function labelsFor(node) {
-  const texts = [];
+  const accents = [], before = [];
   for (let li = node.closest('li'); li; li = li.parentElement.closest('li')) {
     for (const el of li.querySelectorAll('.usage-label-accent, .qualifier-content')) {
-      const before = el.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING;
-      if (before && el.closest('li') === li && !el.closest('.audiotable')) texts.push(el.textContent);
+      if (el.closest('li') !== li || el.closest('.audiotable')) continue;
+      const precedes = el.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING;
+      if (precedes) before.push(el.textContent);
+      if (precedes || el.matches('.usage-label-accent')) accents.push(el.textContent);
     }
   }
-  return texts.join(', ');
+  return { accent: accents.join(', '), before: before.join(', ') };
 }
 
 function parseEnglish(html) {
@@ -178,9 +194,9 @@ function parseEnglish(html) {
       // Skip rhymes and partial variants such as /hə-/.
       if (!/^\/[^-]+\/$/.test(text)) continue;
       const label = labelsFor(el);
-      if (UNUSUAL.test(label)) continue;
+      if (UNUSUAL.test(label.before)) continue;
       const ipa = text.replace(/ɹ/g, 'r').replace(/[̯͡]/g, '');
-      for (const a of label ? accentsIn(label) : ['us', 'uk']) sense[a].ipa ||= ipa;
+      for (const a of label.accent ? accentsIn(label.accent) : ['us', 'uk']) sense[a].ipa ||= ipa;
     }
   }
   return senses.filter(s => s.us.ipa || s.uk.ipa || s.us.audio || s.uk.audio);
@@ -210,6 +226,97 @@ async function lookup(word) {
     best ??= senses;
   }
   return best;
+}
+
+/* ---------- Syllables and stress ---------- */
+
+const NUCLEUS = /(?:eɪ|aɪ|ɔɪ|aʊ|oʊ|əʊ|ɪə|eə|ɛə|ʊə|[iɪeɛæaɑɒɔoʊuʌəɜɐɨʉɵɚɝ])[ː\u0303]*|[lnmr][\u0329\u030d]/g;
+const ONSET = /^(?:s?(?:p[rlj]?|t[rwj]?|k[rlwj]?)|b[rlj]?|d[rwj]?|[gɡ][rlwj]?|f[rlj]?|θ[rw]?|ʃr?|s[mnlwf]?|[hvmnl]j?|[zðʒrjwɾ]|tʃ|dʒ)$/;
+
+// Splits consonants between two vowels, giving the next syllable as many as English allows.
+function splitAt(cluster) {
+  for (let i = 0; i < cluster.length; i++) {
+    if (cluster[i] === 'ʃ' && cluster[i - 1] === 't' || cluster[i] === 'ʒ' && cluster[i - 1] === 'd') continue;
+    if (ONSET.test(cluster.slice(i))) return i;
+  }
+  return cluster.length;
+}
+
+// "/ˌæn.əsˈθi.ʒə/" becomes [{ text: 'æn', stress: 2 }, { text: 'əs', stress: 0 }, ...]
+function syllables(ipa) {
+  const out = [];
+  for (const [, mark, body] of ipa.replace(/[\/()]/g, '').matchAll(/([ˈˌ]?)([^ˈˌ.\s]+)/g)) {
+    const vowels = [...body.matchAll(NUCLEUS)];
+    let from = 0;
+    const first = out.length;
+    vowels.forEach((v, i) => {
+      const end = v.index + v[0].length, next = vowels[i + 1];
+      const to = next ? end + splitAt(body.slice(end, next.index)) : body.length;
+      out.push({ text: body.slice(from, to), stress: 0 });
+      from = to;
+    });
+    if (!vowels.length) out.length ? out[out.length - 1].text += body : out.push({ text: body, stress: 0 });
+    else if (mark) out[first].stress = mark === 'ˈ' ? 1 : 2;
+  }
+  return out;
+}
+
+function stressText(syls) {
+  if (syls.length === 1) return '1음절';
+  const at = n => syls.flatMap((s, i) => s.stress === n ? [i + 1] : []).join(', ');
+  const main = at(1), weak = at(2);
+  return `${syls.length}음절` + (main ? `, ${main}번째에 강세` : '') + (weak ? `, ${weak}번째에 약한 강세` : '');
+}
+
+const ARPA = { AA: 'ɑ', AE: 'æ', AH: 'ʌ', AO: 'ɔ', AW: 'aʊ', AY: 'aɪ', EH: 'ɛ', ER: 'ɝ', EY: 'eɪ', IH: 'ɪ', IY: 'i',
+  OW: 'oʊ', OY: 'ɔɪ', UH: 'ʊ', UW: 'u', B: 'b', CH: 'tʃ', D: 'd', DH: 'ð', F: 'f', G: 'ɡ', HH: 'h', JH: 'dʒ', K: 'k',
+  L: 'l', M: 'm', N: 'n', NG: 'ŋ', P: 'p', R: 'r', S: 's', SH: 'ʃ', T: 't', TH: 'θ', V: 'v', W: 'w', Y: 'j', Z: 'z', ZH: 'ʒ' };
+
+// Endings that fix the main stress, counted in syllables from the end.
+const STRESS_RULES = [
+  [/(?:oscopy|ography|ology|otomy|ostomy|ectomy|ometry|opathy|ity)$/i, 3],
+  [/(?:tion|sion|itis|osis|oma)$/i, 2]
+];
+// An estimate is dropped when its stress breaks such a rule or disagrees with the dictionary.
+function plausible(word, ipa, dictionaryIpa) {
+  const main = list => list.findIndex(y => y.stress === 1);
+  const syls = syllables(ipa);
+  if (syls.length === 1) return true;
+  const rule = STRESS_RULES.find(([ending]) => ending.test(word));
+  if (rule && syls.length >= rule[1] && main(syls) !== syls.length - rule[1]) return false;
+  if (rule) return true;
+  const known = dictionaryIpa ? syllables(dictionaryIpa) : [];
+  return known.length !== syls.length || main(known) < 0 || main(known) === main(syls);
+}
+
+// American symbols for a word Wiktionary has none for. Partly machine-made, so shown as an estimate.
+async function estimateIpa(word) {
+  if (!/^[a-z'-]+$/i.test(word)) return null;
+  const q = new URLSearchParams({ sp: word, md: 'r', max: '1' });
+  const res = await fetch('https://api.datamuse.com/words?' + q, { signal: AbortSignal.timeout(5000) });
+  if (!res.ok) return null;
+  const hit = (await res.json())[0];
+  const pron = hit?.word.toLowerCase() === word.toLowerCase() && hit.tags?.find(t => t.startsWith('pron:'));
+  if (!pron) return null;
+  const parts = []; // { c: consonants before the vowel, v: vowel, n: stress }
+  let cluster = '';
+  for (const p of pron.slice(5).trim().split(/\s+/)) {
+    const [, name, n] = p.match(/^([A-Z]+)(\d?)$/) || [];
+    if (!ARPA[name]) return null;
+    if (n) {
+      const v = n === '0' && name === 'AH' ? 'ə' : n === '0' && name === 'ER' ? 'ɚ' : ARPA[name];
+      parts.push({ c: cluster, v, n });
+      cluster = '';
+    } else cluster += ARPA[name];
+  }
+  if (!parts.length) return null;
+  let ipa = '';
+  parts.forEach((p, i) => {
+    const cut = i ? splitAt(p.c) : 0;
+    const mark = parts.length === 1 ? '' : p.n === '1' ? 'ˈ' : p.n === '2' ? 'ˌ' : i ? '.' : '';
+    ipa += p.c.slice(0, cut) + mark + p.c.slice(cut) + p.v;
+  });
+  return '/' + ipa + cluster + '/';
 }
 
 /* ---------- Sound ---------- */
@@ -352,13 +459,26 @@ function render(text, senses) {
         e.className = cls; e.textContent = txt; b.append(e); return e;
       };
       add('span', 'accent', ACCENTS[a].name + ' 듣기');
-      add('span', 'ipa', s[a].ipa || '').lang = 'en-fonipa';
+      if (s[a].ipa) {
+        const syls = syllables(s[a].ipa);
+        const row = add('span', 'ipa', '');
+        row.lang = 'en-fonipa';
+        const slash = () => Object.assign(document.createElement('span'), { className: 'slash', textContent: '/' });
+        row.append(slash(), ...syls.map((y, i) => {
+          const e = document.createElement('span');
+          e.className = 'syl' + (y.stress === 1 ? ' main' : y.stress === 2 ? ' weak' : '');
+          e.textContent = (y.stress === 1 ? 'ˈ' : y.stress === 2 ? 'ˌ' : i && !/\s/.test(y.text) ? '.' : '') + y.text;
+          return e;
+        }), slash());
+        add('span', 'stress', stressText(syls));
+      } else add('span', 'stress', text.includes(' ') ? '발음 기호는 단어에만 나옵니다' : '발음 기호 정보 없음');
       const canvas = add('canvas', '', '');
       canvas.setAttribute('aria-hidden', 'true');
       const item = { text, accent: a, audio: s[a].audio, canvas, button: b };
       // A synthetic voice cannot tell same-spelling words apart, so do not guess.
       const off = !item.audio && several && anyRecording;
       add('span', 'src', item.audio ? '원어민 녹음' : off ? '녹음 없음' : '컴퓨터 음성');
+      if (s[a].estimated) add('span', 'src', '발음 기호는 자동 추정이라 참고용');
       b.disabled = off;
       b.onclick = () => play(item);
       if (!off) items.push(item);
@@ -398,6 +518,15 @@ async function listen(raw) {
       senses = await lookup(text);
       if (senses === null) note = '사전에 없는 철자입니다. 맞게 썼는지 확인하세요. 컴퓨터 음성으로 읽습니다.';
       else if (!senses.some(s => s.us.audio || s.uk.audio)) note = '원어민 녹음이 없어 컴퓨터 음성으로 읽습니다.';
+      if (!senses?.length) senses = [{ pos: [], us: {}, uk: {} }];
+      // Words in -itis always stress the second syllable from the end; some entries mark it wrongly.
+      if (/itis$/i.test(text)) for (const s of senses) for (const a of ['us', 'uk']) {
+        if (s[a].ipa && syllables(s[a].ipa).at(-2)?.stress !== 1) delete s[a].ipa;
+      }
+      if (senses.length === 1 && !senses[0].us.ipa) {
+        const ipa = await estimateIpa(text).catch(() => null);
+        if (ipa && plausible(text, ipa, senses[0].uk.ipa)) Object.assign(senses[0].us, { ipa, estimated: true });
+      }
     } catch {
       senses = [];
       note = '사전에 연결하지 못해 컴퓨터 음성으로 읽습니다. 인터넷 연결을 확인하세요.';
@@ -415,7 +544,7 @@ async function listen(raw) {
   if (mine === turn && !playing) play(item);
 }
 
-function fit() { $('q').classList.toggle('long', $('q').value.length > 16); }
+function fit() { $('q').style.setProperty('--n', Math.max(8, $('q').value.length)); }
 function showWords() {
   const recent = store.get('recent', []);
   $('wordsTitle').textContent = recent.length ? '최근에 들은 단어' : '이런 단어로 들어 보세요';
