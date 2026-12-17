@@ -78,6 +78,12 @@ input[type=radio] { accent-color: var(--tongue); width: 17px; height: 17px; marg
 .say .src { font-size: 14px; }
 .say canvas { margin-top: auto; }
 
+.sense h3 { font-size: 16px; font-weight: 600; margin: 24px 0 0; }
+.hint { margin: 0 0 10px; font-size: 15px; color: var(--plum-soft); }
+.others { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+.say.other { background: var(--teeth); color: var(--plum); border-radius: 18px; padding: 12px 18px; }
+.say.other canvas { height: 36px; margin: 6px 0 0; }
+
 #credit { font-size: 14px; color: var(--plum-soft); }
 #credit a { color: inherit; overflow-wrap: anywhere; }
 #credit a + a { margin-left: 12px; }
@@ -95,7 +101,7 @@ input[type=radio] { accent-color: var(--tongue); width: 17px; height: 17px; marg
   .pair { grid-template-columns: 1fr; }
   .say.us { border-radius: 24px 24px 0 0; }
   .say.uk { border-radius: 0 0 24px 24px; }
-  .say canvas { height: 52px; }
+  .pair .say:not(.voice) canvas { height: 52px; }
   form button { margin-bottom: 12px; padding: 9px 16px; }
 }
 </style>
@@ -272,6 +278,94 @@ const ARPA = { AA: 'ɑ', AE: 'æ', AH: 'ʌ', AO: 'ɔ', AW: 'aʊ', AY: 'aɪ', EH:
   OW: 'oʊ', OY: 'ɔɪ', UH: 'ʊ', UW: 'u', B: 'b', CH: 'tʃ', D: 'd', DH: 'ð', F: 'f', G: 'ɡ', HH: 'h', JH: 'dʒ', K: 'k',
   L: 'l', M: 'm', N: 'n', NG: 'ŋ', P: 'p', R: 'r', S: 's', SH: 'ʃ', T: 't', TH: 'θ', V: 'v', W: 'w', Y: 'j', Z: 'z', ZH: 'ʒ' };
 
+// parts: [{ c: consonants before the vowel, v: vowel, n: '1' main, '2' weak or '0' no stress }]
+function joinSyllables(parts, tail) {
+  if (!parts.length) return null;
+  let ipa = '';
+  parts.forEach((p, i) => {
+    const cut = i ? splitAt(p.c) : 0;
+    const mark = parts.length === 1 ? '' : p.n === '1' ? 'ˈ' : p.n === '2' ? 'ˌ' : i ? '.' : '';
+    ipa += p.c.slice(0, cut) + mark + p.c.slice(cut) + p.v;
+  });
+  return '/' + ipa + tail + '/';
+}
+
+/* ---------- misaki dictionary (Apache 2.0), loaded only when Wiktionary has no symbols ---------- */
+
+const MISAKI = 'https://cdn.jsdelivr.net/gh/hexgrad/misaki@fba1236595f2d2bf21d414ba6e57d25256afada3/misaki/data/';
+const MISAKI_IPA = { A: 'eɪ', I: 'aɪ', W: 'aʊ', Y: 'ɔɪ', O: 'oʊ', Q: 'əʊ', a: 'æ', 'ᵊ': 'ə', 'ᵻ': 'ɪ', 'ɹ': 'r', 'ʤ': 'dʒ', 'ʧ': 'tʃ' };
+const books = {};
+function misakiBook(accent) {
+  return books[accent] ||= fetch(MISAKI + (accent === 'us' ? 'us_gold.json' : 'gb_gold.json'), { signal: AbortSignal.timeout(20000) })
+    .then(res => { if (!res.ok) throw new Error('HTTP ' + res.status); return res.json(); })
+    .catch(e => { delete books[accent]; throw e; });
+}
+async function misakiIpa(word, accent) {
+  const book = await misakiBook(accent);
+  let entry = Object.hasOwn(book, word) ? book[word] : Object.hasOwn(book, word.toLowerCase()) ? book[word.toLowerCase()] : null;
+  if (entry && typeof entry === 'object') {
+    // One spelling with several pronunciations: do not pick one blindly.
+    const forms = new Set(Object.values(entry).filter(Boolean));
+    entry = forms.size === 1 ? [...forms][0] : null;
+  }
+  if (!entry) return null;
+  const V = 'AIWYOQaæɑɒɔəɛɜɪiʊuʌᵊᵻɝɚ';
+  const raw = accent === 'us'
+    ? entry.replace(/ɜɹ/g, 'ɝ').replace(new RegExp(`əɹ(?![ˈˌ]?[${V}])`, 'g'), 'ɚ') : entry;
+  const plain = t => [...t.replace(/[ˈˌ]/g, '')].map(ch => MISAKI_IPA[ch] || ch).join('');
+  const parts = [];
+  let from = 0;
+  // ɪə and ʊə are one vowel when stressed (near) and two when not (anaesthesia).
+  for (const m of raw.matchAll(new RegExp(`([ˈˌ]?)((?<=[ˈˌ])[ɪʊ]ə|[${V}]ː?)`, 'g'))) {
+    parts.push({ c: plain(raw.slice(from, m.index)), v: plain(m[2]), n: m[1] === 'ˈ' ? '1' : m[1] ? '2' : '0' });
+    from = m.index + m[0].length;
+  }
+  return joinSyllables(parts, plain(raw.slice(from)));
+}
+
+/* ---------- More recordings on Wikimedia Commons ---------- */
+
+// Speakers whose accent Wiktionary states; the recordings themselves do not say.
+const SPEAKER_ACCENT = { Vealhurl: 'uk' };
+async function findRecordings(word) {
+  const q = new URLSearchParams({ action: 'query', generator: 'search', gsrnamespace: '6', gsrlimit: '30',
+    gsrsearch: `intitle:"${word}" filetype:audio`, prop: 'videoinfo', viprop: 'url|derivatives',
+    format: 'json', formatversion: '2', origin: '*' });
+  const res = await fetch('https://commons.wikimedia.org/w/api.php?' + q, { signal: AbortSignal.timeout(6000) });
+  if (!res.ok) return [];
+  const pages = (await res.json()).query?.pages || [];
+  const out = [];
+  for (const page of pages.sort((a, b) => a.index - b.index)) {
+    const file = page.title.replace(/^File:/, '');
+    const m = file.match(/^(?:en-(us|uk)-|LL-Q1860 \(eng\)-(.+)-)([^-]+(?:-[^-]+)*)\.\w+$/i);
+    if (!m || !file.replace(/\.\w+$/, '').toLowerCase().endsWith('-' + word.toLowerCase())) continue;
+    const speaker = m[2] && file.slice('LL-Q1860 (eng)-'.length, file.lastIndexOf('.') - word.length - 1);
+    if (!m[2] && m[3].toLowerCase() !== word.toLowerCase()) continue;
+    const info = page.videoinfo?.[0];
+    const url = info?.derivatives?.find(d => d.type === 'audio/mpeg')?.src || info?.url;
+    if (url) out.push({ url, file, speaker, accent: m[1]?.toLowerCase() || SPEAKER_ACCENT[speaker] || null });
+  }
+  return out;
+}
+
+// Adds what Wiktionary lacks. Only for words with one pronunciation, where nothing can be mixed up.
+async function fillGaps(word, sense) {
+  const symbols = ['us', 'uk'].filter(a => !sense[a].ipa).map(async a => {
+    const ipa = await misakiIpa(word, a).catch(() => null);
+    if (ipa) Object.assign(sense[a], { ipa, misaki: true });
+  });
+  const sounds = sense.searched || (sense.us.audio && sense.uk.audio) ? null : findRecordings(word).then(list => {
+    sense.searched = true;
+    for (const rec of list) if (rec.accent) sense[rec.accent].audio ||= rec;
+    sense.others = list.filter(rec => !rec.accent && ![sense.us, sense.uk].some(x => x.audio?.file.replace(/_/g, ' ') === rec.file)).slice(0, 3);
+  }).catch(() => {});
+  await Promise.all([...symbols, sounds]);
+  if (!sense.us.ipa) {
+    const ipa = await estimateIpa(word).catch(() => null);
+    if (ipa && plausible(word, ipa, sense.uk.ipa)) Object.assign(sense.us, { ipa, estimated: true });
+  }
+}
+
 // Endings that fix the main stress, counted in syllables from the end.
 const STRESS_RULES = [
   [/(?:oscopy|ography|ology|otomy|ostomy|ectomy|ometry|opathy|ity)$/i, 3],
@@ -309,14 +403,7 @@ async function estimateIpa(word) {
       cluster = '';
     } else cluster += ARPA[name];
   }
-  if (!parts.length) return null;
-  let ipa = '';
-  parts.forEach((p, i) => {
-    const cut = i ? splitAt(p.c) : 0;
-    const mark = parts.length === 1 ? '' : p.n === '1' ? 'ˈ' : p.n === '2' ? 'ˌ' : i ? '.' : '';
-    ipa += p.c.slice(0, cut) + mark + p.c.slice(cut) + p.v;
-  });
-  return '/' + ipa + cluster + '/';
+  return joinSyllables(parts, cluster);
 }
 
 /* ---------- Sound ---------- */
@@ -487,6 +574,33 @@ function render(text, senses) {
       requestAnimationFrame(() => { if (playing !== item) draw(item, 0); });
     }
     box.append(pair);
+    if (s.others?.length) {
+      const h = document.createElement('h3');
+      h.textContent = '다른 사람의 녹음';
+      const hint = document.createElement('p');
+      hint.className = 'hint';
+      hint.textContent = '억양과 원어민 여부가 확인되지 않은 녹음입니다.';
+      const row = document.createElement('div');
+      row.className = 'others';
+      s.others.forEach((audio, n) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'say other';
+        const name = document.createElement('span');
+        name.className = 'accent';
+        name.textContent = `녹음 ${n + 1} 듣기`;
+        const canvas = document.createElement('canvas');
+        canvas.setAttribute('aria-hidden', 'true');
+        b.append(name, canvas);
+        const item = { text, accent: 'other', audio, canvas, button: b };
+        b.onclick = () => play(item);
+        items.push(item);
+        row.append(b);
+        item.ready = loadWave(item);
+        requestAnimationFrame(() => { if (playing !== item) draw(item, 0); });
+      });
+      box.append(h, hint, row);
+    }
     $('result').append(box);
   }
   const files = [...new Set(items.filter(i => i.audio).map(i => i.audio.file))];
@@ -499,6 +613,14 @@ function render(text, senses) {
       link.target = '_blank'; link.rel = 'noopener'; link.textContent = f;
       $('credit').append(link);
     }
+  }
+  if (list.some(s => s.us.misaki || s.uk.misaki)) {
+    const p = document.createElement('p');
+    const link = document.createElement('a');
+    link.href = 'https://github.com/hexgrad/misaki'; link.target = '_blank'; link.rel = 'noopener';
+    link.textContent = 'misaki (Apache 2.0)';
+    p.append('일부 발음 기호 출처: ', link);
+    $('credit').append(p);
   }
   return several;
 }
@@ -516,17 +638,18 @@ async function listen(raw) {
     say('녹음을 찾는 중입니다.');
     try {
       senses = await lookup(text);
-      if (senses === null) note = '사전에 없는 철자입니다. 맞게 썼는지 확인하세요. 컴퓨터 음성으로 읽습니다.';
-      else if (!senses.some(s => s.us.audio || s.uk.audio)) note = '원어민 녹음이 없어 컴퓨터 음성으로 읽습니다.';
+      const missing = senses === null;
       if (!senses?.length) senses = [{ pos: [], us: {}, uk: {} }];
       // Words in -itis always stress the second syllable from the end; some entries mark it wrongly.
       if (/itis$/i.test(text)) for (const s of senses) for (const a of ['us', 'uk']) {
         if (s[a].ipa && syllables(s[a].ipa).at(-2)?.stress !== 1) delete s[a].ipa;
       }
-      if (senses.length === 1 && !senses[0].us.ipa) {
-        const ipa = await estimateIpa(text).catch(() => null);
-        if (ipa && plausible(text, ipa, senses[0].uk.ipa)) Object.assign(senses[0].us, { ipa, estimated: true });
-      }
+      if (senses.length === 1 && !text.includes(' ')) await fillGaps(text, senses[0]);
+      const found = senses.some(s => s.us.ipa || s.uk.ipa || s.us.audio || s.uk.audio || s.others?.length);
+      if (missing && !found) note = '사전에 없는 철자입니다. 맞게 썼는지 확인하세요. 컴퓨터 음성으로 읽습니다.';
+      else if (!senses.some(s => s.us.audio || s.uk.audio)) note = senses.some(s => s.others?.length)
+        ? '억양이 확인된 녹음이 없어 컴퓨터 음성으로 읽습니다. 아래에 다른 사람의 녹음이 있습니다.'
+        : '녹음이 없어 컴퓨터 음성으로 읽습니다.';
     } catch {
       senses = [];
       note = '사전에 연결하지 못해 컴퓨터 음성으로 읽습니다. 인터넷 연결을 확인하세요.';
