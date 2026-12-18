@@ -89,7 +89,11 @@ input[type=radio] { accent-color: var(--tongue); width: 17px; height: 17px; marg
   font-size: 19px; line-height: 1.5;
 }
 .meaning dt { color: var(--plum-soft); font-size: 16px; padding-top: 2px; }
-.meaning dd { margin: 0; font-weight: 500; }
+.meaning dd { margin: 0; }
+.meaning .ko { display: block; font-weight: 500; }
+.meaning .def { display: block; font: 400 17px/1.45 var(--word); max-width: 62ch; }
+.meaning .ko + .def { margin-top: 2px; }
+.meaning.none .ko { font-weight: 400; }
 .meaning.none dd { font-weight: 400; color: var(--plum-soft); font-size: 16px; }
 .words.english { margin-top: 0; display: flex; flex-wrap: wrap; gap: 0 22px; }
 
@@ -185,17 +189,25 @@ function parseEnglish(html) {
   const start = doc.getElementById('English');
   if (!start) return null;
   const senses = [], meanings = [];
-  let sense = null, inPron = false, pos = '';
+  let sense = null, inPron = false, pos = '', wantDefinition = false;
   const root = doc.querySelector('.mw-parser-output') || doc.body;
-  for (const el of root.querySelectorAll('h2, h3, h4, h5, span.IPA, audio, table.translations, a[title$="/translations"]')) {
+  for (const el of root.querySelectorAll('h2, h3, h4, h5, span.IPA, audio, table.translations, a[title$="/translations"], ol')) {
     if (!(start.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
     if (el.tagName === 'H2') break;
     if (/^H[345]$/.test(el.tagName)) {
       const id = el.id.replace(/_\d+$/, '');
       inPron = id === 'Pronunciation';
       if (POS[id]) pos = POS[id];
+      wantDefinition = !!POS[id];
       if (inPron) senses.push(sense = { pos: [], us: {}, uk: {} });
       else if (sense && POS[id] && !sense.pos.includes(POS[id])) sense.pos.push(POS[id]);
+      continue;
+    }
+    if (el.tagName === 'OL') {
+      if (!wantDefinition || el.classList.contains('references') || el.parentElement.closest('ol')) continue;
+      wantDefinition = false;
+      const definition = firstDefinition(el);
+      if (definition) addMeaning(meanings, pos, sense).definition ??= definition;
       continue;
     }
     if (el.tagName === 'TABLE') {
@@ -231,6 +243,29 @@ function parseEnglish(html) {
   return found;
 }
 
+function addMeaning(meanings, pos, sense) {
+  let group = meanings.find(m => m.pos === pos && m.sense === sense);
+  if (!group) meanings.push(group = { pos, sense, words: [] });
+  return group;
+}
+
+// The first sense of a definition list, without examples, quotations or synonyms.
+// Old, regional and rare senses are skipped, and a long definition is cut after its first clause.
+function firstDefinition(ol) {
+  for (const li of ol.children) {
+    if (li.tagName !== 'LI') continue;
+    const copy = li.cloneNode(true);
+    copy.querySelectorAll('dl, ul, ol, sup, style, .nyms').forEach(e => e.remove());
+    let text = copy.textContent.replace(/\s+/g, ' ').trim().replace(/\s*\[[^\]]*\]$/, '');
+    const label = text.match(/^\(([^)]*)\)/)?.[1] || '';
+    if (!text || /archaic|obsolete|dated|dialect|rare|nonstandard/i.test(label) || /^Used other than/.test(text)) continue;
+    if (text.length > 120 && text.indexOf('; ') > 40) text = text.slice(0, text.indexOf('; ')) + '.';
+    if (text.length > 160) text = text.slice(0, text.lastIndexOf(' ', 150)).replace(/[,;:]$/, '') + '…';
+    return text;
+  }
+  return '';
+}
+
 // Korean words from one translation table, grouped with others of the same part of speech.
 function addMeanings(meanings, table, pos, sense) {
   if (/to be checked/i.test(table.dataset.gloss || '')) return;
@@ -240,8 +275,7 @@ function addMeanings(meanings, table, pos, sense) {
     .filter(sp => sp.closest('li') === line)
     .map(sp => sp.textContent.replace(/\(.*?\)/g, '').trim()).filter(Boolean);
   if (!words.length) return;
-  let group = meanings.find(m => m.pos === pos && m.sense === sense);
-  if (!group) meanings.push(group = { pos, sense, words: [] });
+  const group = addMeaning(meanings, pos, sense);
   for (const w of words) if (!group.words.includes(w) && group.words.length < 5) group.words.push(w);
 }
 
@@ -275,6 +309,22 @@ async function kengdicMeanings(word) {
   const key = word.toLowerCase();
   return Object.hasOwn(book, key) ? [{ pos: '', sense: null, words: book[key], kengdic: true }] : [];
 }
+// English definitions for words Wiktionary has no entry for (Datamuse, from WordNet and Wiktionary).
+async function wordnetDefinition(word) {
+  const q = new URLSearchParams({ sp: word, md: 'd', max: '1' });
+  const res = await fetch('https://api.datamuse.com/words?' + q, { signal: AbortSignal.timeout(5000) });
+  const hit = (await res.json())[0];
+  if (!hit || hit.word.toLowerCase() !== word.toLowerCase() || !hit.defs) return [];
+  const TAG = { n: '명사', v: '동사', adj: '형용사', adv: '부사' };
+  const out = [];
+  for (const d of hit.defs) {
+    const [tag, text] = d.split('\t');
+    const pos = TAG[tag] || '';
+    if (!out.some(o => o.pos === pos)) out.push({ pos, definition: text.trim(), datamuse: true });
+  }
+  return out.slice(0, 2);
+}
+
 // English words for a Korean word, from glosses such as "anesthesia, anesthetization".
 async function englishFor(korean) {
   const book = await kengdicBook('ko');
@@ -601,11 +651,12 @@ let items = [], turn = 0;
 function meaningList(groups) {
   const dl = document.createElement('dl');
   dl.className = 'meaning';
-  for (const g of groups) {
+  for (const g of groups.slice(0, 3)) {
     const dt = document.createElement('dt');
     dt.textContent = g.pos || '뜻';
     const dd = document.createElement('dd');
-    dd.textContent = g.words.join(', ');
+    if (g.words?.length) dd.append(Object.assign(document.createElement('span'), { className: 'ko', textContent: g.words.join(', ') }));
+    if (g.definition) dd.append(Object.assign(document.createElement('span'), { className: 'def', lang: 'en', textContent: g.definition }));
     dl.append(dt, dd);
   }
   return dl;
@@ -623,7 +674,7 @@ function render(text, senses, meanings = [], lookedUp = false) {
   const loose = meanings.filter(m => !several || !list.includes(m.sense));
   if (loose.length) $('result').append(meaningList(loose));
   else if (lookedUp && !meanings.length) {
-    const none = meaningList([{ pos: '', words: ['공개 사전에 한국어 뜻이 없습니다.'] }]);
+    const none = meaningList([{ pos: '', words: ['공개 사전에 뜻이 없습니다.'] }]);
     none.classList.add('none');
     $('result').append(none);
   }
@@ -716,18 +767,15 @@ function render(text, senses, meanings = [], lookedUp = false) {
       $('credit').append(link);
     }
   }
-  if (meanings.length) {
+  const sources = [];
+  if (meanings.some(m => (m.words.length && !m.kengdic) || (m.definition && !m.datamuse)))
+    sources.push(['Wiktionary (CC BY-SA)', 'https://en.wiktionary.org/wiki/' + encodeURIComponent(text)]);
+  if (meanings.some(m => m.kengdic)) sources.push(['kengdic 한영사전 (MPL 2.0)', 'https://github.com/garfieldnate/kengdic']);
+  if (meanings.some(m => m.datamuse)) sources.push(['Datamuse', 'https://www.datamuse.com/api/']);
+  if (sources.length) {
     const p = document.createElement('p');
-    const link = document.createElement('a');
-    link.target = '_blank'; link.rel = 'noopener';
-    if (meanings[0].kengdic) {
-      link.href = 'https://github.com/garfieldnate/kengdic';
-      link.textContent = 'kengdic 한영사전 (MPL 2.0)';
-    } else {
-      link.href = 'https://en.wiktionary.org/wiki/' + encodeURIComponent(text);
-      link.textContent = 'Wiktionary (CC BY-SA)';
-    }
-    p.append('뜻 출처: ', link);
+    p.append('뜻 출처: ');
+    for (const [name, href] of sources) p.append(Object.assign(document.createElement('a'), { href, textContent: name, target: '_blank', rel: 'noopener' }));
     $('credit').append(p);
   }
   if (list.some(s => s.us.misaki || s.uk.misaki)) {
@@ -756,7 +804,8 @@ async function listen(raw) {
     try {
       senses = await lookup(text);
       const missing = senses === null;
-      meanings = senses?.meanings || [];
+      // Copies, so that the cached page stays as it came.
+      meanings = (senses?.meanings || []).map(m => ({ ...m, words: [...m.words] }));
       const subpage = senses?.subpage;
       if (!senses?.length) senses = [{ pos: [], us: {}, uk: {} }];
       // Words in -itis always stress the second syllable from the end; some entries mark it wrongly.
@@ -764,8 +813,25 @@ async function listen(raw) {
         if (s[a].ipa && syllables(s[a].ipa).at(-2)?.stress !== 1) delete s[a].ipa;
       }
       const findMeanings = (async () => {
-        if (subpage) meanings = [...await subpageMeanings(text).catch(() => []), ...meanings];
-        if (!meanings.length) meanings = await kengdicMeanings(text).catch(() => []);
+        const hasKorean = () => meanings.some(m => m.words.length);
+        if (subpage) {
+          const extra = await subpageMeanings(text).catch(() => []);
+          for (const m of extra) {
+            const same = meanings.find(g => g.pos === m.pos && !g.words.length);
+            if (same) same.words = m.words; else meanings.unshift(m);
+          }
+        }
+        if (!hasKorean()) {
+          const ko = await kengdicMeanings(text).catch(() => []);
+          // One part of speech: the Korean words join its definition.
+          if (ko.length && meanings.length === 1) Object.assign(meanings[0], { words: ko[0].words, kengdic: true });
+          else meanings.push(...ko);
+        }
+        if (!meanings.some(m => m.definition)) {
+          const defs = await wordnetDefinition(text).catch(() => []);
+          if (defs.length && meanings.length === 1 && !meanings[0].pos) Object.assign(meanings[0], defs[0]);
+          else meanings.push(...defs.map(d => ({ ...d, sense: null, words: [] })));
+        }
       })();
       await Promise.all([senses.length === 1 && !text.includes(' ') ? fillGaps(text, senses[0]) : null, findMeanings]);
       const found = senses.some(s => s.us.ipa || s.uk.ipa || s.us.audio || s.uk.audio || s.others?.length);
