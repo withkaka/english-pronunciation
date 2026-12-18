@@ -84,9 +84,19 @@ input[type=radio] { accent-color: var(--tongue); width: 17px; height: 17px; marg
 .say.other { background: var(--teeth); color: var(--plum); border-radius: 18px; padding: 12px 18px; }
 .say.other canvas { height: 36px; margin: 6px 0 0; }
 
+.meaning {
+  display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin: 0 0 22px;
+  font-size: 19px; line-height: 1.5;
+}
+.meaning dt { color: var(--plum-soft); font-size: 16px; padding-top: 2px; }
+.meaning dd { margin: 0; font-weight: 500; }
+.meaning.none dd { font-weight: 400; color: var(--plum-soft); font-size: 16px; }
+.words.english { margin-top: 0; display: flex; flex-wrap: wrap; gap: 0 22px; }
+
 #credit { font-size: 14px; color: var(--plum-soft); }
 #credit a { color: inherit; overflow-wrap: anywhere; }
 #credit a + a { margin-left: 12px; }
+#credit p { margin: 4px 0 0; }
 .words { margin-top: 36px; }
 .words h2 { font-size: 15px; font-weight: 500; color: var(--plum-soft); margin: 0 0 4px; }
 .words div { display: flex; flex-wrap: wrap; gap: 0 22px; }
@@ -95,6 +105,7 @@ input[type=radio] { accent-color: var(--tongue); width: 17px; height: 17px; marg
   text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 5px;
   max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.words button:lang(ko) { font: 500 21px/1.5 var(--ui); }
 .words button:hover { text-decoration-color: var(--tongue); }
 
 @media (max-width: 560px) {
@@ -110,7 +121,7 @@ input[type=radio] { accent-color: var(--tongue); width: 17px; height: 17px; marg
 <main>
   <h1><label for="q">영어 발음 듣기</label></h1>
   <form id="form">
-    <input id="q" type="text" lang="en" placeholder="spelling" maxlength="200" autofocus
+    <input id="q" type="text" lang="en" placeholder="spelling 또는 한글" maxlength="200" autofocus
       autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
     <button>듣기</button>
   </form>
@@ -124,7 +135,7 @@ input[type=radio] { accent-color: var(--tongue); width: 17px; height: 17px; marg
       <label><input type="radio" name="speed" value="0.65">느리게</label>
     </fieldset>
   </div>
-  <p id="status" role="status">단어나 문장을 입력하고 Enter를 누르세요.</p>
+  <p id="status" role="status">영어 단어나 문장을 입력하고 Enter를 누르세요. 한글로 치면 영어 단어를 찾아 줍니다.</p>
   <div id="result"></div>
   <div id="credit"></div>
   <section class="words"><h2 id="wordsTitle">이런 단어로 들어 보세요</h2><div id="words"></div></section>
@@ -173,17 +184,26 @@ function parseEnglish(html) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const start = doc.getElementById('English');
   if (!start) return null;
-  const senses = [];
-  let sense = null, inPron = false;
+  const senses = [], meanings = [];
+  let sense = null, inPron = false, pos = '';
   const root = doc.querySelector('.mw-parser-output') || doc.body;
-  for (const el of root.querySelectorAll('h2, h3, h4, h5, span.IPA, audio')) {
+  for (const el of root.querySelectorAll('h2, h3, h4, h5, span.IPA, audio, table.translations, a[title$="/translations"]')) {
     if (!(start.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
     if (el.tagName === 'H2') break;
     if (/^H[345]$/.test(el.tagName)) {
       const id = el.id.replace(/_\d+$/, '');
       inPron = id === 'Pronunciation';
+      if (POS[id]) pos = POS[id];
       if (inPron) senses.push(sense = { pos: [], us: {}, uk: {} });
       else if (sense && POS[id] && !sense.pos.includes(POS[id])) sense.pos.push(POS[id]);
+      continue;
+    }
+    if (el.tagName === 'TABLE') {
+      addMeanings(meanings, el, pos, sense);
+      continue;
+    }
+    if (el.tagName === 'A') {
+      meanings.subpage = true; // the translations of very common words sit on a page of their own
       continue;
     }
     if (!inPron) continue;
@@ -205,9 +225,68 @@ function parseEnglish(html) {
       for (const a of label.accent ? accentsIn(label.accent) : ['us', 'uk']) sense[a].ipa ||= ipa;
     }
   }
-  return senses.filter(s => s.us.ipa || s.uk.ipa || s.us.audio || s.uk.audio);
+  const found = senses.filter(s => s.us.ipa || s.uk.ipa || s.us.audio || s.uk.audio);
+  found.meanings = meanings.map(m => ({ ...m, sense: found.includes(m.sense) ? m.sense : null }));
+  found.subpage = meanings.subpage;
+  return found;
 }
 
+// Korean words from one translation table, grouped with others of the same part of speech.
+function addMeanings(meanings, table, pos, sense) {
+  if (/to be checked/i.test(table.dataset.gloss || '')) return;
+  const line = [...table.querySelectorAll('li')].find(li => /^\s*Korean\s*:/.test(li.firstChild?.textContent || ''));
+  if (!line) return;
+  const words = [...line.querySelectorAll('span[lang="ko"]')]
+    .filter(sp => sp.closest('li') === line)
+    .map(sp => sp.textContent.replace(/\(.*?\)/g, '').trim()).filter(Boolean);
+  if (!words.length) return;
+  let group = meanings.find(m => m.pos === pos && m.sense === sense);
+  if (!group) meanings.push(group = { pos, sense, words: [] });
+  for (const w of words) if (!group.words.includes(w) && group.words.length < 5) group.words.push(w);
+}
+
+// The separate translations page of a very common word such as "water".
+async function subpageMeanings(title) {
+  const p = new URLSearchParams({ action: 'parse', page: title + '/translations', prop: 'text', format: 'json',
+    formatversion: '2', redirects: '1', origin: '*' });
+  const res = await fetch('https://en.wiktionary.org/w/api.php?' + p, { signal: AbortSignal.timeout(8000) });
+  const data = await res.json();
+  if (data.error) return [];
+  const doc = new DOMParser().parseFromString(data.parse.text, 'text/html');
+  const meanings = [];
+  let pos = '';
+  for (const el of doc.querySelectorAll('h2, h3, h4, h5, table.translations')) {
+    if (el.tagName === 'TABLE') addMeanings(meanings, el, pos, null);
+    else if (POS[el.id.replace(/_\d+$/, '')]) pos = POS[el.id.replace(/_\d+$/, '')];
+  }
+  return meanings;
+}
+
+/* ---------- kengdic (MPL 2.0): Korean meanings Wiktionary lacks, and Korean to English ---------- */
+
+const kengdic = {};
+function kengdicBook(name) {
+  return kengdic[name] ||= fetch(`dict/${name}.json`, { signal: AbortSignal.timeout(20000) })
+    .then(res => { if (!res.ok) throw new Error('HTTP ' + res.status); return res.json(); })
+    .catch(e => { delete kengdic[name]; throw e; });
+}
+async function kengdicMeanings(word) {
+  const book = await kengdicBook('en');
+  const key = word.toLowerCase();
+  return Object.hasOwn(book, key) ? [{ pos: '', sense: null, words: book[key], kengdic: true }] : [];
+}
+// English words for a Korean word, from glosses such as "anesthesia, anesthetization".
+async function englishFor(korean) {
+  const book = await kengdicBook('ko');
+  const glosses = Object.hasOwn(book, korean) ? book[korean]
+    : Object.hasOwn(book, korean.replace(/하다$/, '')) ? book[korean.replace(/하다$/, '')] : [];
+  const words = [];
+  for (const g of glosses) for (let it of g.split(/[;,/]/)) {
+    it = it.replace(/\(.*?\)/g, '').trim().replace(/^(to|a|an|the) /i, '').trim();
+    if (/^[A-Za-z][A-Za-z' -]*$/.test(it) && it.split(' ').length <= 3 && !words.includes(it)) words.push(it);
+  }
+  return words.slice(0, 8);
+}
 const cache = new Map();
 async function fetchPage(title) {
   if (cache.has(title)) return cache.get(title);
@@ -519,7 +598,20 @@ function draw(item, progress) {
 const say = text => { $('status').textContent = text; };
 let items = [], turn = 0;
 
-function render(text, senses) {
+function meaningList(groups) {
+  const dl = document.createElement('dl');
+  dl.className = 'meaning';
+  for (const g of groups) {
+    const dt = document.createElement('dt');
+    dt.textContent = g.pos || '뜻';
+    const dd = document.createElement('dd');
+    dd.textContent = g.words.join(', ');
+    dl.append(dt, dd);
+  }
+  return dl;
+}
+
+function render(text, senses, meanings = [], lookedUp = false) {
   stop();
   items.forEach(i => i.blobUrl && URL.revokeObjectURL(i.blobUrl));
   items = [];
@@ -527,6 +619,14 @@ function render(text, senses) {
   const list = senses?.length ? senses : [{ pos: [], us: {}, uk: {} }];
   const several = list.length > 1;
   const anyRecording = list.some(s => s.us.audio || s.uk.audio);
+  // With one pronunciation every meaning goes on top; otherwise each sits with its own pronunciation.
+  const loose = meanings.filter(m => !several || !list.includes(m.sense));
+  if (loose.length) $('result').append(meaningList(loose));
+  else if (lookedUp && !meanings.length) {
+    const none = meaningList([{ pos: '', words: ['공개 사전에 한국어 뜻이 없습니다.'] }]);
+    none.classList.add('none');
+    $('result').append(none);
+  }
   for (const s of list) {
     const box = document.createElement('section');
     box.className = 'sense';
@@ -535,6 +635,8 @@ function render(text, senses) {
       h.textContent = s.pos.join(', ') + '일 때';
       box.append(h);
     }
+    const own = several ? meanings.filter(m => m.sense === s) : [];
+    if (own.length) box.append(meaningList(own));
     const pair = document.createElement('div');
     pair.className = 'pair';
     for (const a of ['us', 'uk']) {
@@ -614,6 +716,20 @@ function render(text, senses) {
       $('credit').append(link);
     }
   }
+  if (meanings.length) {
+    const p = document.createElement('p');
+    const link = document.createElement('a');
+    link.target = '_blank'; link.rel = 'noopener';
+    if (meanings[0].kengdic) {
+      link.href = 'https://github.com/garfieldnate/kengdic';
+      link.textContent = 'kengdic 한영사전 (MPL 2.0)';
+    } else {
+      link.href = 'https://en.wiktionary.org/wiki/' + encodeURIComponent(text);
+      link.textContent = 'Wiktionary (CC BY-SA)';
+    }
+    p.append('뜻 출처: ', link);
+    $('credit').append(p);
+  }
   if (list.some(s => s.us.misaki || s.uk.misaki)) {
     const p = document.createElement('p');
     const link = document.createElement('a');
@@ -628,23 +744,30 @@ function render(text, senses) {
 async function listen(raw) {
   const text = raw.trim().replace(/\s+/g, ' ').replace(/[‘’]/g, "'");
   if (!text) { say('들을 단어나 문장을 입력하세요.'); return $('q').focus(); }
-  if (!/[a-z]/i.test(text) || /[ㄱ-힣]/.test(text)) return say('영어 철자로 입력하세요. 한/영 키가 한글로 되어 있지 않은지 확인하세요.');
+  if (/[ㄱ-힣]/.test(text) && !/[a-z]/i.test(text)) return koreanSearch(text);
+  if (!/[a-z]/i.test(text) || /[ㄱ-힣]/.test(text)) return say('영어나 한국어 중 하나로만 입력하세요.');
   const mine = ++turn;
   stop();
   $('q').value = text;
   fit();
-  let senses = [], note = '';
+  let senses = [], note = '', meanings = [];
   if (text.split(' ').length <= 3 && !/[.?!,;:]/.test(text)) {
     say('녹음을 찾는 중입니다.');
     try {
       senses = await lookup(text);
       const missing = senses === null;
+      meanings = senses?.meanings || [];
+      const subpage = senses?.subpage;
       if (!senses?.length) senses = [{ pos: [], us: {}, uk: {} }];
       // Words in -itis always stress the second syllable from the end; some entries mark it wrongly.
       if (/itis$/i.test(text)) for (const s of senses) for (const a of ['us', 'uk']) {
         if (s[a].ipa && syllables(s[a].ipa).at(-2)?.stress !== 1) delete s[a].ipa;
       }
-      if (senses.length === 1 && !text.includes(' ')) await fillGaps(text, senses[0]);
+      const findMeanings = (async () => {
+        if (subpage) meanings = [...await subpageMeanings(text).catch(() => []), ...meanings];
+        if (!meanings.length) meanings = await kengdicMeanings(text).catch(() => []);
+      })();
+      await Promise.all([senses.length === 1 && !text.includes(' ') ? fillGaps(text, senses[0]) : null, findMeanings]);
       const found = senses.some(s => s.us.ipa || s.uk.ipa || s.us.audio || s.uk.audio || s.others?.length);
       if (missing && !found) note = '사전에 없는 철자입니다. 맞게 썼는지 확인하세요. 컴퓨터 음성으로 읽습니다.';
       else if (!senses.some(s => s.us.audio || s.uk.audio)) note = senses.some(s => s.others?.length)
@@ -656,7 +779,7 @@ async function listen(raw) {
     }
     if (mine !== turn) return;
   } else note = '문장은 컴퓨터 음성으로 읽습니다.';
-  const several = render(text, senses);
+  const several = render(text, senses, meanings, !!senses?.length && text.split(' ').length <= 3 && !/[.?!,;:]/.test(text) && !/^사전에 없는/.test(note));
   const want = setting('accent');
   const item = items.find(i => i.accent === want) || items[0];
   if (!note && item.accent !== want) note = `${ACCENTS[want].name} 녹음이 없어 ${ACCENTS[item.accent].name} 녹음을 들려줍니다.`;
@@ -667,13 +790,44 @@ async function listen(raw) {
   if (mine === turn && !playing) play(item);
 }
 
+async function koreanSearch(korean) {
+  const mine = ++turn;
+  stop();
+  $('q').value = korean;
+  fit();
+  say('영어 단어를 찾는 중입니다.');
+  let words;
+  try { words = await englishFor(korean); } catch { words = null; }
+  if (mine !== turn) return;
+  render('', [], []);
+  $('result').replaceChildren();
+  if (words === null) return say('사전을 불러오지 못했습니다. 인터넷 연결을 확인하고 다시 누르세요.');
+  if (!words.length) return say(`'${korean}'에 해당하는 영어 단어를 찾지 못했습니다. 띄어쓰기를 바꾸거나 기본형(예: 먹다)으로 입력해 보세요.`);
+  say(`'${korean}'에 해당하는 영어 단어입니다. 눌러서 발음을 들어 보세요.`);
+  const box = document.createElement('div');
+  box.className = 'words english';
+  for (const w of words) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.lang = 'en'; b.textContent = w;
+    b.onclick = () => listen(w);
+    box.append(b);
+  }
+  $('result').append(box);
+  const p = document.createElement('p');
+  const link = Object.assign(document.createElement('a'), { href: 'https://github.com/garfieldnate/kengdic',
+    target: '_blank', rel: 'noopener', textContent: 'kengdic 한영사전 (MPL 2.0)' });
+  p.append('출처: ', link);
+  $('credit').append(p);
+  remember(korean);
+}
+
 function fit() { $('q').style.setProperty('--n', Math.max(8, $('q').value.length)); }
 function showWords() {
   const recent = store.get('recent', []);
   $('wordsTitle').textContent = recent.length ? '최근에 들은 단어' : '이런 단어로 들어 보세요';
   $('words').replaceChildren(...(recent.length ? recent : ['schedule', 'thorough', 'record', 'anesthesia']).map(w => {
     const b = document.createElement('button');
-    b.type = 'button'; b.lang = 'en'; b.textContent = w;
+    b.type = 'button'; b.lang = /[ㄱ-힣]/.test(w) ? 'ko' : 'en'; b.textContent = w;
     b.onclick = () => { $('q').value = w; listen(w); };
     return b;
   }));
