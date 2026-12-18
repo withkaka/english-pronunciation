@@ -206,8 +206,8 @@ function parseEnglish(html) {
     if (el.tagName === 'OL') {
       if (!wantDefinition || el.classList.contains('references') || el.parentElement.closest('ol')) continue;
       wantDefinition = false;
-      const definition = firstDefinition(el);
-      if (definition) addMeaning(meanings, pos, sense).definition ??= definition;
+      const candidates = definitions(el);
+      if (candidates.length) addMeaning(meanings, pos, sense).candidates ??= candidates;
       continue;
     }
     if (el.tagName === 'TABLE') {
@@ -237,6 +237,7 @@ function parseEnglish(html) {
       for (const a of label.accent ? accentsIn(label.accent) : ['us', 'uk']) sense[a].ipa ||= ipa;
     }
   }
+  for (const m of meanings) if (m.candidates) m.definition = pickDefinition(m.candidates, m.gloss);
   const found = senses.filter(s => s.us.ipa || s.uk.ipa || s.us.audio || s.uk.audio);
   found.meanings = meanings.map(m => ({ ...m, sense: found.includes(m.sense) ? m.sense : null }));
   found.subpage = meanings.subpage;
@@ -250,8 +251,10 @@ function addMeaning(meanings, pos, sense) {
 }
 
 // The first sense of a definition list, without examples, quotations or synonyms.
+// The senses of a definition list, without examples, quotations or synonyms.
 // Old, regional and rare senses are skipped, and a long definition is cut after its first clause.
-function firstDefinition(ol) {
+function definitions(ol) {
+  const out = [];
   for (const li of ol.children) {
     if (li.tagName !== 'LI') continue;
     const copy = li.cloneNode(true);
@@ -261,9 +264,23 @@ function firstDefinition(ol) {
     if (!text || /archaic|obsolete|dated|dialect|rare|nonstandard/i.test(label) || /^Used other than/.test(text)) continue;
     if (text.length > 120 && text.indexOf('; ') > 40) text = text.slice(0, text.indexOf('; ')) + '.';
     if (text.length > 160) text = text.slice(0, text.lastIndexOf(' ', 150)).replace(/[,;:]$/, '') + '…';
-    return text;
+    out.push(text);
   }
-  return '';
+  return out.slice(0, 8);
+}
+
+// The sense the Korean words translate: the definition sharing most words with the
+// translation table's gloss ("to obtain information ..."). Without a match, the first sense.
+function pickDefinition(candidates, gloss) {
+  const words = t => new Set((t.toLowerCase().match(/[a-z]{4,}/g) || []).map(w => w.slice(0, 5)));
+  if (!gloss) return candidates[0];
+  const want = words(gloss);
+  let best = candidates[0], score = 0;
+  for (const c of candidates) {
+    const n = [...words(c)].filter(w => want.has(w)).length;
+    if (n > score) { best = c; score = n; }
+  }
+  return best;
 }
 
 // Korean words from one translation table, grouped with others of the same part of speech.
@@ -276,6 +293,7 @@ function addMeanings(meanings, table, pos, sense) {
     .map(sp => sp.textContent.replace(/\(.*?\)/g, '').trim()).filter(Boolean);
   if (!words.length) return;
   const group = addMeaning(meanings, pos, sense);
+  if (!group.words.length) group.gloss = table.dataset.gloss || '';
   for (const w of words) if (!group.words.includes(w) && group.words.length < 5) group.words.push(w);
 }
 
